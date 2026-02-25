@@ -6,6 +6,7 @@
 <title>Portfolio Generator Pro</title>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&family=DM+Mono:wght@300;400;500&display=swap" rel="stylesheet"/>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+<script type="module" src="https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.2/dist/transformers.min.js"></script>
 <style>
 :root {
   --ink: #0d0d0d;
@@ -679,6 +680,7 @@ body {
   .pf-hero, .pf-section, .pf-footer { padding-left:24px; padding-right:24px; }
   #chatbot { width: calc(100vw - 40px); right: 20px; }
 }
+
 </style>
 </head>
 <body>
@@ -688,7 +690,7 @@ body {
   <aside id="sidebar">
     <div id="sidebar-header">
       <h1>Portfolio<br/>Generator Pro</h1>
-      <div class="tagline">AI-powered · Build your presence</div>
+      <div class="tagline">GPT-2 · Runs fully in your browser</div>
     </div>
 
     <div class="tab-bar">
@@ -745,7 +747,7 @@ body {
           <textarea id="inp-bio" placeholder="A concise paragraph about your background and passion…" rows="4"></textarea>
           <button class="btn-autogen" id="btn-autogen" onclick="autoGenBio()" title="AI-generate a bio based on your name & role">✦ AI Bio</button>
         </div>
-        <div class="field-hint" id="h-bio">← Select a role first, then click ✦ AI Bio</div>
+        <div class="field-hint" id="h-bio">← Select a role first, then click ✦ AI Bio (runs in browser, no API key needed)</div>
       </div>
 
       <div class="field-group">
@@ -836,7 +838,7 @@ body {
         <div class="scheme-grid" id="scheme-grid"></div>
       </div>
     </div>
-
+    
     <button id="btn-generate" onclick="generatePortfolio()">Generate Portfolio →</button>
   </aside>
 
@@ -866,13 +868,13 @@ body {
   <div id="chat-header">
     <div>
       <div class="chat-title">Portfolio Assistant</div>
-      <div class="chat-sub">Powered by Claude AI</div>
+      <div class="chat-sub">GPT-2 · No API key · Runs in browser</div>
     </div>
     <button id="btn-close-chat" onclick="toggleChat()">×</button>
   </div>
   <div id="chat-messages">
     <div class="chat-msg bot">
-      Hi! 👋 I'm your Portfolio Assistant. Ask me anything about building a great portfolio, improving your bio, choosing a role, or tips for landing jobs.
+      Hi! 👋 I'm your Portfolio Assistant, powered by GPT-2 running fully in your browser — no API key needed. The model downloads once (~500MB) and is cached. Ask me anything about portfolios, bios, skills, or career tips!
       <div class="chat-quick-btns">
         <button class="chat-quick-btn" onclick="quickAsk('How do I write a great bio?')">Bio tips</button>
         <button class="chat-quick-btn" onclick="quickAsk('What skills should I add?')">Skills advice</button>
@@ -964,51 +966,61 @@ function getRole() {
   return sel.value;
 }
 
-// ── AI BIO GENERATION ──────────────────────────────
+// ── AI BIO GENERATION (GPT-2 via Transformers.js) ──
 async function autoGenBio() {
   const name = document.getElementById('inp-name').value.trim();
   const role = getRole();
-  const skills = state.skills.slice(0, 6).join(', ');
+  const skills = state.skills.slice(0, 4).join(', ');
 
   if (!role) { hint('h-bio', 'Please select a role first.', 'error'); return; }
 
   const btn = document.getElementById('btn-autogen');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>';
-  hint('h-bio', 'Generating bio…', '');
-
-  const prompt = `Write a concise, professional 2-3 sentence portfolio bio for a person with the following details:
-Name: ${name || 'a professional'}
-Role: ${role}
-${skills ? 'Key skills: ' + skills : ''}
-
-The bio should sound natural, confident, and highlight their expertise. No generic filler phrases. Write in first person. Keep it under 60 words.`;
+  hint('h-bio', 'Loading GPT-2 model (first run may take ~10s)…', '');
 
   try {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 1000,
-        messages: [{ role: 'user', content: prompt }]
-      })
-    });
-    const data = await response.json();
-    const text = data.content?.map(c => c.text || '').join('').trim();
-    if (text) {
-      document.getElementById('inp-bio').value = text;
-      hint('h-bio', '✓ Bio generated! You can edit it below.', 'ok');
-    } else {
-      hint('h-bio', 'Generation failed. Please try again.', 'error');
+    const { pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.2/dist/transformers.min.js');
+
+    if (!window._gpt2gen) {
+      hint('h-bio', 'Downloading GPT-2 weights… please wait…', '');
+      window._gpt2gen = await pipeline('text-generation', 'Xenova/gpt2', {
+        dtype: 'q8',
+        device: 'webgpu'
+      }).catch(() =>
+        pipeline('text-generation', 'Xenova/gpt2', { dtype: 'q8' })
+      );
     }
+
+    const prompt = `My name is ${name || 'Alex'} and I am a ${role}${skills ? ' skilled in ' + skills : ''}. I`;
+    hint('h-bio', 'Generating…', '');
+
+    const result = await window._gpt2gen(prompt, {
+      max_new_tokens: 60,
+      do_sample: true,
+      temperature: 0.85,
+      top_p: 0.92,
+      repetition_penalty: 1.3,
+      num_return_sequences: 1
+    });
+
+    let generated = result[0].generated_text.trim();
+    // Clean up: strip incomplete trailing sentence
+    const sentences = generated.match(/[^.!?]+[.!?]+/g) || [];
+    const bio = sentences.slice(0, 3).join(' ').trim() || generated.slice(0, 200);
+
+    document.getElementById('inp-bio').value = bio;
+    hint('h-bio', '✓ Bio generated by GPT-2! Feel free to edit.', 'ok');
+
   } catch (err) {
     hint('h-bio', 'Error: ' + err.message, 'error');
+    console.error(err);
   }
 
   btn.disabled = false;
   btn.innerHTML = '✦ AI Bio';
 }
+
 
 // ── SKILLS ─────────────────────────────────────────
 function addSkill() {
@@ -1456,31 +1468,58 @@ async function sendChat() {
 
 Keep responses concise (2-4 sentences max). Be friendly, direct, and practical. If asked about unrelated topics, gently redirect to portfolio/career advice.`;
 
+  // GPT-2 chatbot: build a simple Q&A prompt and generate a response
+  const systemContext = `You are a helpful portfolio assistant. Answer questions about building portfolios, writing bios, listing skills, internships, and career advice. Be concise and practical.`;
+
   try {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 1000,
-        system: systemPrompt,
-        messages: chatHistory
-      })
+    const { pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.2/dist/transformers.min.js');
+
+    if (!window._gpt2chat) {
+      window._gpt2chat = await pipeline('text-generation', 'Xenova/gpt2', {
+        dtype: 'q8',
+        device: 'webgpu'
+      }).catch(() =>
+        pipeline('text-generation', 'Xenova/gpt2', { dtype: 'q8' })
+      );
+    }
+
+    // Build a compact conversational prompt
+    const recentHistory = chatHistory.slice(-4);
+    let promptParts = ['Portfolio Assistant Q&A\n'];
+    for (const msg of recentHistory) {
+      promptParts.push((msg.role === 'user' ? 'Q: ' : 'A: ') + msg.content);
+    }
+    promptParts.push('A:');
+    const chatPrompt = promptParts.join('\n');
+
+    const result = await window._gpt2chat(chatPrompt, {
+      max_new_tokens: 80,
+      do_sample: true,
+      temperature: 0.8,
+      top_p: 0.9,
+      repetition_penalty: 1.3,
+      num_return_sequences: 1
     });
 
-    const data = await response.json();
-    const reply = data.content?.map(c => c.text || '').join('').trim() || 'Sorry, I could not respond right now.';
+    // Extract only the newly generated "A:" part
+    let fullText = result[0].generated_text;
+    let reply = fullText.slice(chatPrompt.length).trim();
+    // Cut at next Q: or newline-newline
+    reply = reply.split(/\nQ:|\n\n/)[0].trim();
+    // Trim to complete sentences
+    const sentences = reply.match(/[^.!?]+[.!?]+/g) || [];
+    reply = (sentences.slice(0, 3).join(' ').trim()) || reply.slice(0, 180).trim();
+    if (!reply) reply = "I can help with portfolio tips! Try asking about writing a bio or listing your skills.";
 
     typing.remove();
-    const replyEl = addMsg(reply, 'bot');
+    addMsg(reply, 'bot');
     chatHistory.push({ role: 'assistant', content: reply });
-
-    // Keep history to last 10 turns to stay within context
     if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
 
   } catch (err) {
     typing.remove();
-    addMsg('Connection error. Please try again.', 'bot');
+    addMsg('GPT-2 error: ' + err.message, 'bot');
+    console.error(err);
   }
 }
 
@@ -1492,6 +1531,7 @@ function esc(s) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
 
 // ── INIT ───────────────────────────────────────────
 initSchemes();
